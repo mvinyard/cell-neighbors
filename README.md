@@ -59,3 +59,5 @@ Use row positions in the original index, even when querying a reordered subset.
 For multiple sets, pass one shared vector of IDs or a matrix with one row
 per set. Omit `query_ids` when using `exclude_self=False`. External queries
 can request all reference rows. Self-exclusion requires one extra candidate.
+Voyager uses approximate search and can raise `RecallError` if it finds too
+few candidates, particularly when many reference cells have identical coordinates.

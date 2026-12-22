@@ -23,6 +23,15 @@ METRIC_TO_SPACE = {
 }
 
 
+def _as_query_ids(query_ids: ArrayLike) -> np.ndarray:
+    """Reject booleans before NumPy can promote a mixed sequence to integers."""
+    if isinstance(query_ids, (list, tuple)):
+        values = np.asarray(query_ids, dtype=object)
+        if any(isinstance(value, (bool, np.bool_)) for value in values.flat):
+            raise ValueError("query_ids must contain integer positions, not booleans")
+    return np.asarray(query_ids)
+
+
 # -- operational class: -------------------------------------------------------
 class kNN:
     """k-Nearest Neighbors container using voyager backend.
@@ -152,10 +161,10 @@ class kNN:
         if query_ids is not None:
             if not exclude_self:
                 raise ValueError("query_ids requires exclude_self=True")
-            query_ids = np.asarray(query_ids)
+            query_ids = _as_query_ids(query_ids)
             if (
                 query_ids.shape != (len(X_query),)
-                or not np.issubdtype(query_ids.dtype, np.integer)
+                or query_ids.dtype.kind not in "iu"
                 or np.any(query_ids < 0)
                 or np.any(query_ids >= self.n_obs)
             ):
@@ -301,7 +310,7 @@ class kNN:
                 Single DataFrame with columns for each query set.
         """
         if query_ids is not None:
-            query_ids = np.asarray(query_ids)
+            query_ids = _as_query_ids(query_ids)
             if query_ids.ndim == 1:
                 query_ids = np.broadcast_to(query_ids, (len(X_query), len(query_ids)))
             elif query_ids.ndim != 2 or len(query_ids) != len(X_query):

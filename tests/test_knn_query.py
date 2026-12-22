@@ -105,3 +105,11 @@ class TestKNNQuery(unittest.TestCase):
         np.testing.assert_array_equal(ids, [[0]])
         with self.assertRaisesRegex(ValueError, "at least 2"):
             single.query(self.external)
+
+    def test_mixed_booleans_are_not_coerced_to_row_positions(self):
+        with self.assertRaisesRegex(ValueError, "query_ids"):
+            self.graph.query(self.ref.X[:2], query_ids=[0, True])
+        with self.assertRaisesRegex(ValueError, "query_ids"):
+            self.graph.multi_aggregate(
+                self.ref.X[None, :2], "label", query_ids=[[0, np.bool_(True)]]
+            )
