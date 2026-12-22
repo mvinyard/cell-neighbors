@@ -95,7 +95,10 @@ class kNN:
 
     def _build(self) -> None:
         """Build the kNN index by adding all items from the data."""
-        self._build_indices = [self.index.add_item(x_cell) for x_cell in self.X]
+        X = np.ascontiguousarray(self.X, dtype=np.float32)
+        # Serial insertion keeps Voyager IDs aligned with AnnData row positions.
+        # Voyager reads the first row even when given an empty batch.
+        self._build_indices = self.index.add_items(X, num_threads=1) if len(X) else []
         self._KNN_IDX_BUILT = True
         logger.info(f"Built kNN index with {len(self._build_indices)} items")
 
