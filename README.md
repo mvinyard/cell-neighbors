@@ -27,19 +27,37 @@ uv pip install cell-neighbors
 uv add cell-neighbors
 ```
 
-## Example
+## Querying neighbors
+
+Use `exclude_self=False` for simulated or held-out cells. This keeps the
+closest reference cell, even if its coordinates match the query exactly.
 
 ```python
-import cell_neighbors
+import numpy as np
+from anndata import AnnData
+from cell_neighbors import kNN
 
-# Initialize kNN graph builder
-knn_graph = cell_neighbors.kNN(adata), use_key="X_pca")
+ref = AnnData(X=np.array([[0.0], [2.0], [9.0]], dtype=np.float32))
+ref.obs["cell_type"] = ["A", "B", "C"]
+graph = kNN(ref, use_key="X", n_neighbors=1)
 
-# Query neighbors
-X_query = [...]  # Your query points as numpy array
-neighbors = knn_graph.query(X_query)
+external = np.array([[0.25]], dtype=np.float32)
+ids = graph.query(external, exclude_self=False)  # [[0]]
+counts = graph.aggregate(external, "cell_type", exclude_self=False)  # A gets one vote
+
+# For reference cells, pass their zero-based row positions in query order.
+rows = [1, 0]
+ids = graph.query(ref.X[rows], query_ids=rows)  # [[0], [1]]
 ```
 
-## Documentation
+By default, `exclude_self=True` keeps the behavior of previous releases and
+skips the first match. Pass `query_ids` to exclude only the specified reference
+row for each query. This preserves distinct cells with identical coordinates.
+Use row positions in the original index, even when querying a reordered subset.
 
-For real examples, detailed usage instructions, and API reference, please refer to the documentation [coming soon].
+`query()`, `aggregate()`, and `multi_aggregate()` all accept these options.
+For multiple sets, pass one shared vector of IDs or a matrix with one row
+per set. Omit `query_ids` when using `exclude_self=False`. External queries
+can request all reference rows. Self-exclusion requires one extra candidate.
+Voyager uses approximate search and can raise `RecallError` if it finds too
+few candidates, particularly when many reference cells have identical coordinates.
