@@ -4,6 +4,7 @@ import anndata
 import json
 import logging
 import numpy as np
+from numpy.typing import ArrayLike
 import pandas as pd
 from pathlib import Path
 import voyager
@@ -107,6 +108,9 @@ class kNN:
         X_query: np.ndarray,
         n_neighbors: Optional[int] = None,
         include_distances: bool = False,
+        *,
+        exclude_self: bool = True,
+        query_ids: Optional[ArrayLike] = None,
     ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
         """Query the kNN index for nearest neighbors.
         
@@ -114,6 +118,12 @@ class kNN:
             X_query: Query points of shape (n_queries, n_dim).
             n_neighbors: Number of neighbors to return. If None, uses self.n_neighbors.
             include_distances: If True, also return distances.
+            exclude_self: Set to False for external queries to keep the closest
+                match. By default, skip the first match for compatibility unless
+                query_ids specifies which reference rows to exclude.
+            query_ids: One integer reference row position per query, in query
+                order. With exclude_self=True, remove only the matching ID,
+                even if several cells have identical coordinates.
         
         Returns:
             If include_distances is False:
@@ -123,23 +133,48 @@ class kNN:
         """
         if n_neighbors is None:
             n_neighbors = self.n_neighbors
-        
-        # Query k+1 neighbors to exclude self if query point is in the index
-        k = int(n_neighbors + 1)
-        
-        results = [
-            self.index.query(X_query[i], k)
-            for i in range(X_query.shape[0])
-        ]
-        
-        # voyager.Index.query returns (neighbor_ids, distances)
-        neighbors = np.array([r[0] for r in results])
-        distances = np.array([r[1] for r in results])
-        
-        # Exclude the first neighbor (self) - take indices 1:k
-        neighbors = neighbors[:, 1:].astype(int)
-        distances = distances[:, 1:]
-        
+
+        if not isinstance(exclude_self, (bool, np.bool_)):
+            raise ValueError("exclude_self must be a boolean")
+        if (
+            not isinstance(n_neighbors, (int, np.integer))
+            or isinstance(n_neighbors, bool)
+            or n_neighbors < 1
+        ):
+            raise ValueError("n_neighbors must be a positive integer")
+        k = int(n_neighbors) + int(exclude_self)
+        if k > self.n_obs:
+            raise ValueError(
+                f"n_neighbors={n_neighbors} with exclude_self={exclude_self} "
+                f"requires at least {k} reference rows, got {self.n_obs}"
+            )
+
+        if query_ids is not None:
+            if not exclude_self:
+                raise ValueError("query_ids requires exclude_self=True")
+            query_ids = np.asarray(query_ids)
+            if (
+                query_ids.shape != (len(X_query),)
+                or not np.issubdtype(query_ids.dtype, np.integer)
+                or np.any(query_ids < 0)
+                or np.any(query_ids >= self.n_obs)
+            ):
+                raise ValueError("query_ids must contain one valid integer row per query")
+
+        neighbors = np.empty((len(X_query), n_neighbors), dtype=int)
+        if include_distances:
+            distances = np.empty(neighbors.shape, dtype=np.float32)
+        for i, row in enumerate(X_query):
+            ids, dists = self.index.query(np.ascontiguousarray(row, dtype=np.float32), k)
+            if query_ids is not None:
+                # Self may appear at any rank or be absent from the candidates.
+                keep = np.flatnonzero(ids != query_ids[i])[:n_neighbors]
+            else:
+                keep = slice(1, None) if exclude_self else slice(None)
+            neighbors[i] = ids[keep]
+            if include_distances:
+                distances[i] = dists[keep]
+
         if include_distances:
             return neighbors, distances
         return neighbors
@@ -196,6 +231,9 @@ class kNN:
         obs_key: str,
         max_only: bool = False,
         n_neighbors: Optional[int] = None,
+        *,
+        exclude_self: bool = True,
+        query_ids: Optional[ArrayLike] = None,
     ) -> pd.DataFrame:
         """Query neighbors and aggregate annotation counts.
         
@@ -206,6 +244,9 @@ class kNN:
             obs_key: Key in adata.obs to aggregate.
             max_only: If True, return only the most frequent annotation per query.
             n_neighbors: Number of neighbors. If None, uses self.n_neighbors.
+            exclude_self: Skip the first match by default. Set to False for
+                external queries to count the closest match.
+            query_ids: Reference row positions to exclude by ID, as in query().
         
         Returns:
             DataFrame with aggregated counts or most frequent annotations.
@@ -213,7 +254,12 @@ class kNN:
         _df = (
             pd.DataFrame(
                 self.count(
-                    query_result=self.query(X_query=X_query, n_neighbors=n_neighbors),
+                    query_result=self.query(
+                        X_query=X_query,
+                        n_neighbors=n_neighbors,
+                        exclude_self=exclude_self,
+                        query_ids=query_ids,
+                    ),
                     obs_key=obs_key,
                     max_only=max_only,
                     n_neighbors=n_neighbors,
@@ -232,6 +278,9 @@ class kNN:
         obs_key: str,
         max_only: bool = False,
         n_neighbors: Optional[int] = None,
+        *,
+        exclude_self: bool = True,
+        query_ids: Optional[ArrayLike] = None,
     ) -> Union[List[pd.DataFrame], pd.DataFrame]:
         """Aggregate annotations for multiple query sets.
         
@@ -240,6 +289,10 @@ class kNN:
             obs_key: Key in adata.obs to aggregate.
             max_only: If True, return only the most frequent annotation per query.
             n_neighbors: Number of neighbors. If None, uses self.n_neighbors.
+            exclude_self: Skip the first match by default. Set to False for
+                external queries to count the closest match.
+            query_ids: Reference row positions to exclude, either shared across
+                sets (n_queries,) or specified per set (n_sets, n_queries).
         
         Returns:
             If max_only is False:
@@ -247,12 +300,21 @@ class kNN:
             If max_only is True:
                 Single DataFrame with columns for each query set.
         """
+        if query_ids is not None:
+            query_ids = np.asarray(query_ids)
+            if query_ids.ndim == 1:
+                query_ids = np.broadcast_to(query_ids, (len(X_query), len(query_ids)))
+            elif query_ids.ndim != 2 or len(query_ids) != len(X_query):
+                raise ValueError("query_ids must be a vector or one vector per set")
+
         _list_of_dfs = [
             self.aggregate(
                 X_query=X_query[i],
                 obs_key=obs_key,
                 max_only=max_only,
                 n_neighbors=n_neighbors,
+                exclude_self=exclude_self,
+                query_ids=None if query_ids is None else query_ids[i],
             )
             for i in range(len(X_query))
         ]
